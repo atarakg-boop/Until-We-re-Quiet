@@ -234,7 +234,7 @@ const SONGS = {
     return tt - t;
   },
   sunbird: (t, d) => { const n = 12 + (Math.random() * 8 | 0); for (let i = 0; i < n; i++) tone(d, t + i * .045, i % 2 ? 4700 : 5400, i % 2 ? 4500 : 5100, .035, .1); return n * .045; },
-  hoopoe: (t, d) => { for (let i = 0; i < 3; i++) tone(d, t + i * .34, 500, 430, .14, .35); return 1.05; },
+  hoopoe: () => 1.05,   // אין הקלטה אמיתית, אז הדוכיפת לא משמיעה צליל. היא רק פותחת את הכרבולת, כאילו היא שרה.
   kingfisher: (t, d) => { for (let i = 0; i < 10; i++) { const f = 3300 - i * 120; tone(d, t + i * .075, f, f * .85, .06, .12, 'triangle'); } return .75; },
 };
 function play(b, now) {
@@ -245,7 +245,7 @@ function play(b, now) {
   if (buf) { const s = ac.createBufferSource(); s.buffer = buf; s.connect(g); s.start(); dur = buf.duration; }
   else dur = SONGS[b.sp](ac.currentTime + .02, g);
   b.gain = g; b.songEnd = now + dur + .05;
-  if (LOW_SOUNDS.includes(b.sp)) audio.voicesUntil = Math.max(audio.voicesUntil, b.songEnd + .3);
+  if (buf && LOW_SOUNDS.includes(b.sp)) audio.voicesUntil = Math.max(audio.voicesUntil, b.songEnd + .3);
 }
 function hush(b) { if (b.gain) { b.gain.gain.setTargetAtTime(0, audio.ac.currentTime, .03); b.gain = null; } b.songEnd = 0; }
 // רחש כנפיים בהמראה
@@ -323,6 +323,10 @@ function measure(dt, now) {
 
 // ================= שקט =================
 let silence = 0, medCool = 0, medFor = 0, loudFor = 0;
+// הצד הנסתר: המערכת סופרת כמה פעמים החדר השתיק את עצמו. פעם אחת = רעש שהבריח ציפורים, ואחריו 3 שניות של שקט.
+// הספירה נחשפת על הקיר רק כשהשלדג נוחת, או בלחיצה על R.
+const HUSH_QUIET = 3;
+const reveal = { count: 0, disturbed: false, quietRun: 0, shown: false, a: 0 };
 const sim = { small: false, med: false, loud: false };   // רעש מדומה מהמקלדת, לבדיקה בלי מיקרופון
 function excessDb() {
   let e = (mic.ok && mic.floor != null) ? mic.lvl - mic.floor : 0;
@@ -335,9 +339,13 @@ function updateSilence(dt, now) {
   medCool -= dt;
   loudFor = e >= T_LOUD + o ? loudFor + dt : 0;
   medFor = e >= T_MED + o ? medFor + dt : 0;
-  if (loudFor > SUSTAIN) silence = 0;
-  else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } }
-  else if (e < T_SMALL + o) silence += dt;
+  if (loudFor > SUSTAIN) { silence = 0; reveal.disturbed = true; reveal.quietRun = 0; }
+  else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } reveal.disturbed = true; reveal.quietRun = 0; }
+  else if (e < T_SMALL + o) {
+    silence += dt; reveal.quietRun += dt;
+    if (reveal.disturbed && reveal.quietRun >= HUSH_QUIET) { reveal.count++; reveal.disturbed = false; }
+  } else reveal.quietRun = 0;
+  if (silence >= ROSTER[ROSTER.length - 1][1] * PACE) reveal.shown = true;   // השלדג נוחת
   // אחרת: רעש קטן או קצר. השקט נעצר, אבל אף אחת לא עפה.
   for (const b of birds) {
     const want = silence >= b.arrive * PACE;
@@ -390,6 +398,16 @@ function draw(dt, now) {
   if (used.has(farX)) { ctx.globalAlpha = shA * .85; ctx.filter = `blur(${blur + 4}px)`; ctx.drawImage(farC, 0, 0, W, H); }
   if (used.has(nearX)) { ctx.globalAlpha = shA * .7; ctx.filter = `blur(${blur + 11}px)`; ctx.drawImage(nearC, 0, 0, W, H); }
   ctx.filter = 'none';
+  reveal.a += ((reveal.shown ? 1 : 0) - reveal.a) * Math.min(1, dt * .4);   // נחשפת לאט, תוך כמה שניות
+  if (reveal.a > .01) {
+    const n = reveal.count;
+    const line = n === 0 ? 'אף אחד לא ביקש מהחדר לשתוק.' : n === 1 ? 'החדר השתיק את עצמו פעם אחת.' : `החדר השתיק את עצמו ${n} פעמים.`;
+    ctx.save(); ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `300 ${Math.round(28 * U)}px system-ui, sans-serif`;
+    ctx.fillStyle = shC; ctx.globalAlpha = shA * reveal.a; ctx.filter = `blur(${(blur * .4).toFixed(2)}px)`;
+    ctx.fillText(line, W * .5, H * .68);
+    ctx.restore();
+  }
   grainPat ||= ctx.createPattern(grain, 'repeat');
   ctx.save(); ctx.globalAlpha = .045; ctx.globalCompositeOperation = 'overlay';
   ctx.translate(Math.random() * 256 | 0, Math.random() * 256 | 0); ctx.fillStyle = grainPat; ctx.fillRect(-256, -256, W + 512, H + 512);
@@ -402,8 +420,8 @@ function updateDebug() {
     mic.ok ? `mic  level ${mic.lvl.toFixed(1)} dB   floor ${mic.floor == null ? 'calibrating…' : mic.floor.toFixed(1)}   excess ${excessDb().toFixed(1)}` : `no mic (${mic.error || 'not started'}) — N / M / Space = noise`,
     `thresholds +${T_SMALL + OFFSET} / +${T_MED + OFFSET} / +${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
       (clockNow() < audio.voicesUntil ? `   [birds sounding: +${VOICE_GATE}]` : ''),
-    `silence ${silence.toFixed(1)} s   birds: ${present}`,
-    `keys: D debug · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
+    `silence ${silence.toFixed(1)} s   hushed ${reveal.count}   birds: ${present}`,
+    `keys: D debug · R reveal · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
   ].join('\n');
 }
 
@@ -429,6 +447,7 @@ addEventListener('keydown', e => {
   if (k === 'd') { const d = document.getElementById('debug'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
   if (k === 'f') document.documentElement.requestFullscreen?.();
   if (k === 'c') calibrate();
+  if (k === 'r') reveal.shown = !reveal.shown;
   if (k === '[') OFFSET -= 2; if (k === ']') OFFSET += 2;
   if (k === 'n') sim.small = true; if (k === 'm') sim.med = true; if (e.code === 'Space') { sim.loud = true; e.preventDefault(); }
 });
