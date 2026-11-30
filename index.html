@@ -284,6 +284,7 @@ async function startAudio() {
     for (let i = 1; i <= 6; i++) load(id, `${id}-${i}`);
   }
   try {
+    if (params.has('replay')) throw new Error('replay');   // ?replay=1: לנגן את הגיבוי גם כשיש מיקרופון
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
     // המיקרופון מקשיב רק לתחום של קולות אנושיים (דיבור, צעדים, כיסאות), מתחת ל-1500 הרץ.
     // הקלטות הציפורים מסוננות מעל 1800 הרץ, כך שהמערכת כמעט לא שומעת את הציפורים של עצמה.
@@ -293,7 +294,7 @@ async function startAudio() {
     const lp2 = ac.createBiquadFilter(); lp2.type = 'lowpass'; lp2.frequency.value = 1500;
     ac.createMediaStreamSource(stream).connect(hp).connect(lp1).connect(lp2).connect(mic.analyser);
     mic.buf = new Float32Array(mic.analyser.fftSize); mic.ok = true; calibrate();
-  } catch (e) { mic.error = e.name || String(e); document.getElementById('debug').style.display = 'block'; }   // בלי מיקרופון הציפורים לא מגיבות לרעש, אז מראים את זה על המסך
+  } catch (e) { mic.error = e.name || String(e); await loadBackup(); if (!replay.data) document.getElementById('debug').style.display = 'block'; }   // בלי מיקרופון הציפורים לא מגיבות לרעש, אז מראים את זה על המסך
 }
 function calibrate() { mic.base = null; mic.cal = []; mic.calUntil = clockNow() + CAL_SECONDS; }
 function measure(dt, now) {
@@ -321,30 +322,60 @@ function measure(dt, now) {
   }
 }
 
+// ================= גיבוי =================
+// המערכת זוכרת כל הזמן את 10 הדקות האחרונות של רעש בחדר: 10 מדידות בשנייה, בדציבלים מעל רעש הרקע.
+// לחיצה על S שומרת אותן כ-backup.json. אם אין מיקרופון בכיתה, העבודה מנגנת את ההקלטה הזו בלולאה,
+// והציפורים מגיבות לרעש של החדר שבו היא הוקלטה. לא נשמר אודיו, רק מספרים.
+const REC_RATE = 10, REC_MAX = 10 * 60 * REC_RATE;
+const rec = { data: [], t: 0 };
+const replay = { data: null, i: 0, t: 0, value: 0 };
+function recordExcess(dt) {
+  if (!mic.ok || mic.floor == null) return;
+  if ((rec.t += dt) < 1 / REC_RATE) return;
+  rec.t = 0; rec.data.push(Math.round((mic.lvl - mic.floor) * 10) / 10);
+  if (rec.data.length > REC_MAX) rec.data.shift();
+}
+function saveBackup() {
+  if (!rec.data.length) return;
+  const json = JSON.stringify({ recorded: new Date().toISOString(), rate: REC_RATE, unit: 'dB above room floor', excess: rec.data });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  a.download = 'backup.json'; a.click(); URL.revokeObjectURL(a.href);
+}
+async function loadBackup() {
+  try {
+    const j = await (await fetch('backup.json', { cache: 'no-store' })).json();
+    if (Array.isArray(j.excess) && j.excess.length) { replay.data = j.excess; replay.rate = j.rate || REC_RATE; }
+  } catch (e) {}
+}
+function stepReplay(dt) {
+  if (!replay.data) return;
+  replay.t += dt * replay.rate;
+  replay.i = Math.floor(replay.t) % replay.data.length;
+  replay.value = replay.data[replay.i];
+}
+
 // ================= שקט =================
 let silence = 0, medCool = 0, medFor = 0, loudFor = 0;
-// הצד הנסתר: המערכת סופרת כמה פעמים החדר השתיק את עצמו. פעם אחת = רעש שהבריח ציפורים, ואחריו 3 שניות של שקט.
-// הספירה נחשפת על הקיר רק כשהשלדג נוחת, או בלחיצה על R.
-const HUSH_QUIET = 3;
-const reveal = { count: 0, disturbed: false, quietRun: 0, shown: false, a: 0 };
+// הצד הנסתר: המערכת סוכמת כמה זמן החדר שתק, מתוך כל הזמן שעבר מאז ההתחלה.
+// התוצאה נחשפת על הקיר רק כשהשלדג נוחת, או בלחיצה על R.
+const reveal = { quiet: 0, total: 0, shown: false, a: 0 };
 const sim = { small: false, med: false, loud: false };   // רעש מדומה מהמקלדת, לבדיקה בלי מיקרופון
 function excessDb() {
-  let e = (mic.ok && mic.floor != null) ? mic.lvl - mic.floor : 0;
+  let e = (mic.ok && mic.floor != null) ? mic.lvl - mic.floor : replay.data ? replay.value : 0;
   if (sim.small) e = Math.max(e, T_SMALL + 2); if (sim.med) e = Math.max(e, T_MED + 4); if (sim.loud) e = Math.max(e, T_LOUD + 10);
   return e;
 }
 function updateSilence(dt, now) {
-  if (mic.ok && mic.floor == null) return;   // עדיין מכיילים
+  if (!started || (mic.ok && mic.floor == null)) return;   // לפני הלחיצה, או בזמן הכיול: לא סופרים כלום
   const o = OFFSET + (now < audio.voicesUntil ? VOICE_GATE : 0), e = excessDb();
   medCool -= dt;
   loudFor = e >= T_LOUD + o ? loudFor + dt : 0;
   medFor = e >= T_MED + o ? medFor + dt : 0;
-  if (loudFor > SUSTAIN) { silence = 0; reveal.disturbed = true; reveal.quietRun = 0; }
-  else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } reveal.disturbed = true; reveal.quietRun = 0; }
-  else if (e < T_SMALL + o) {
-    silence += dt; reveal.quietRun += dt;
-    if (reveal.disturbed && reveal.quietRun >= HUSH_QUIET) { reveal.count++; reveal.disturbed = false; }
-  } else reveal.quietRun = 0;
+  reveal.total += dt;
+  if (e < T_SMALL + o) reveal.quiet += dt;
+  if (loudFor > SUSTAIN) silence = 0;
+  else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } }
+  else if (e < T_SMALL + o) silence += dt;
   if (silence >= ROSTER[ROSTER.length - 1][1] * PACE) reveal.shown = true;   // השלדג נוחת
   // אחרת: רעש קטן או קצר. השקט נעצר, אבל אף אחת לא עפה.
   for (const b of birds) {
@@ -400,8 +431,8 @@ function draw(dt, now) {
   ctx.filter = 'none';
   reveal.a += ((reveal.shown ? 1 : 0) - reveal.a) * Math.min(1, dt * .4);   // נחשפת לאט, תוך כמה שניות
   if (reveal.a > .01) {
-    const n = reveal.count;
-    const line = n === 0 ? 'אף אחד לא ביקש מהחדר לשתוק.' : n === 1 ? 'החדר השתיק את עצמו פעם אחת.' : `החדר השתיק את עצמו ${n} פעמים.`;
+    const q = Math.floor(reveal.quiet), t = Math.floor(reveal.total), mmss = x => `${x / 60 | 0}:${String(x % 60).padStart(2, '0')}`;
+    const line = t < 60 ? `החדר שתק ${q} מתוך ${t} שניות.` : `החדר שתק ${mmss(q)} מתוך ${mmss(t)} דקות.`;
     ctx.save(); ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = `300 ${Math.round(28 * U)}px system-ui, sans-serif`;
     ctx.fillStyle = shC; ctx.globalAlpha = shA * reveal.a; ctx.filter = `blur(${(blur * .4).toFixed(2)}px)`;
@@ -417,11 +448,12 @@ function updateDebug() {
   const d = document.getElementById('debug'); if (d.style.display !== 'block') return;
   const present = birds.filter(b => b.state === 'perched').map(b => SPECIES[b.sp].name).join(' ');
   d.textContent = [
+    replay.data ? `replaying backup.json   ${(replay.i / replay.rate).toFixed(0)} / ${(replay.data.length / replay.rate).toFixed(0)} s   excess ${excessDb().toFixed(1)}` :
     mic.ok ? `mic  level ${mic.lvl.toFixed(1)} dB   floor ${mic.floor == null ? 'calibrating…' : mic.floor.toFixed(1)}   excess ${excessDb().toFixed(1)}` : `no mic (${mic.error || 'not started'}) — N / M / Space = noise`,
     `thresholds +${T_SMALL + OFFSET} / +${T_MED + OFFSET} / +${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
       (clockNow() < audio.voicesUntil ? `   [birds sounding: +${VOICE_GATE}]` : ''),
-    `silence ${silence.toFixed(1)} s   hushed ${reveal.count}   birds: ${present}`,
-    `keys: D debug · R reveal · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
+    `silence ${silence.toFixed(1)} s   quiet ${reveal.quiet.toFixed(0)}/${reveal.total.toFixed(0)} s   birds: ${present}`,
+    `keys: D debug · R reveal · S save backup · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
   ].join('\n');
 }
 
@@ -429,7 +461,7 @@ function updateDebug() {
 let last = clockNow();
 function frame() {
   const now = clockNow(), dt = Math.min(.05, now - last); last = now;
-  measure(dt, now); updateSilence(dt, now);
+  measure(dt, now); recordExcess(dt); if (started) stepReplay(dt); updateSilence(dt, now);
   birds.forEach(b => updateBird(b, dt, now));
   updateWires(dt); draw(dt, now); updateDebug();
   requestAnimationFrame(frame);
@@ -448,6 +480,7 @@ addEventListener('keydown', e => {
   if (k === 'f') document.documentElement.requestFullscreen?.();
   if (k === 'c') calibrate();
   if (k === 'r') reveal.shown = !reveal.shown;
+  if (k === 's') saveBackup();
   if (k === '[') OFFSET -= 2; if (k === ']') OFFSET += 2;
   if (k === 'n') sim.small = true; if (k === 'm') sim.med = true; if (e.code === 'Space') { sim.loud = true; e.preventDefault(); }
 });
