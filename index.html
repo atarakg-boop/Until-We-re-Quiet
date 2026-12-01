@@ -94,9 +94,20 @@ const WIRES = [
   { y0: .24, y1: .13, sag: .03, amp: 0, vel: 0 },
   { y0: .27, y1: .40, sag: .045, amp: 0, vel: 0 },
 ];
-function wireY(i, x) { const w = WIRES[i], u = x / W; return H * (w.y0 + (w.y1 - w.y0) * u + w.sag * (1 - (2 * u - 1) ** 2)) + w.amp * Math.sin(Math.PI * u); }
+// כל ציפור שיושבת על החוט מושכת אותו מעט למטה, בצורת V רכה עד העמודים. כמה ציפורים יחד = חוט שוקע.
+const loads = [[], []];
+function dip(i, u) { let d = 0; for (const l of loads[i]) d += l.w * (u < l.u ? u / l.u : (1 - u) / (1 - l.u)); return d; }
+function wireY(i, x) { const w = WIRES[i], u = x / W; return H * (w.y0 + (w.y1 - w.y0) * u + w.sag * (1 - (2 * u - 1) ** 2) + dip(i, u)) + w.amp * Math.sin(Math.PI * u); }
+function updateLoads(dt) {
+  loads[0] = []; loads[1] = [];
+  for (const b of birds) {
+    const on = b.state === 'perched' || (b.state === 'fleeing' && b.delay > 0) || (b.state === 'arriving' && b.p > .9);
+    b.load = (b.load || 0) + ((on ? 1 : 0) - (b.load || 0)) * Math.min(1, dt * 7);
+    if (b.load > .01) loads[b.wire].push({ u: b.slot, w: .0055 * SPECIES[b.sp].size * b.load });
+  }
+}
 function kickWire(i, v) { WIRES[i].vel += v; }
-function updateWires(dt) { for (const w of WIRES) { w.vel += (-70 * w.amp - 2.5 * w.vel) * dt; w.amp += w.vel * dt; } }
+function updateWires(dt) { for (const w of WIRES) { w.vel += (-70 * w.amp - 1.5 * w.vel) * dt; w.amp += w.vel * dt; } }
 // נקודת המקרן על הקיר. ציפור שמתקרבת למקרן מטילה צל גדול ומטושטש יותר, שמתרחק מהנקודה הזו.
 const lightCenter = () => [W * .5, H * .42];
 
@@ -108,25 +119,31 @@ const lightCenter = () => [W * .5, H * .42];
 // המקור המעוקל של הצופית, הציצית והזנב הארוך של הבולבול.
 const P = d => new Path2D(d);
 // כנף פתוחה, עם קצוות נוצות. מופיעה רק בתעופה. השורש שלה ב-(0,0).
-const WING = P('M 0 0 C 10 -9 24 -9 37 0 L 33 3 L 36 5 L 30 6 L 32 8.5 L 24 8.5 C 15 9 6 6 0 0 Z');
+const WING = P('M 0 0 C 9 -8 22 -10 34 -4 L 40 -1 L 34 1.2 L 39 3.5 L 32 4.5 L 36 7.5 L 28 7.4 L 30 10 L 22 9.2 C 14 9 6 6 0 0 Z');
 // stance: כמה הציפור זקופה כשהיא יושבת (ברדיאנים). every: כל כמה שניות היא שרה (מינימום, מקסימום). pivot: שורש הכנף. legs: [x עליון, y עליון, x תחתון].
+// הכנף של הדוכיפת רחבה ומעוגלת, והנוצות הראשוניות פרושות בקצה כמו אצבעות
+const WING_ROUND = P('M 0 0 C 6 -9 18 -13.5 29 -12.5 L 34 -10.5 L 32 -8 L 37.5 -6.5 L 34.5 -3.6 L 38.5 -1.4 L 35 1.6 L 37.5 4.6 L 32 6 L 33.5 9.4 L 26 9.8 C 16 10 6 6.5 0 0 Z');
 const SPECIES = {
   sparrow: { name: 'דרור', size: 1, stance: .2, every: [3, 7], pivot: [-5, -31], wingScale: 1, legs: [[1, -7, 0], [6, -7, 6]],
-    body: P('M -31 -30.5 L -24 -33.5 C -22 -38.5 -15 -41 -9 -39.5 C -4 -38 2 -33 8 -30 C 16 -26 24 -21 30 -16 L 40 -11 L 41 -8.5 L 38 -8 L 39 -6 L 28 -9 C 22 -8 14 -6 8 -6 C 0 -6 -8 -10 -13 -16 C -17 -21 -20 -25 -23 -28.5 Z') },
+    body: P('M -34 -30.5 L -26 -33 C -25 -38.5 -20 -42 -14 -42 C -8 -42 -4 -39 -1 -35.5 C 4 -33 12 -30 20 -25 L 30 -19 L 42 -13.5 L 44 -11 L 40 -10.6 L 42 -8.5 L 30 -11 C 24 -9.5 16 -6 9 -5.5 C 2 -5 -6 -7 -12 -12 C -16 -16 -19 -22 -21 -26 C -22.5 -28 -24 -29 -26 -29.3 Z') },
   bulbul: { name: 'בולבול', size: 1.05, stance: .22, every: [5, 10], pivot: [-3, -34], wingScale: 1.05, legs: [[2, -7, 1], [7, -7, 7]],
-    body: P('M -32 -33 L -25 -35.5 C -24 -40 -20 -44 -15 -47 L -9 -49 C -8 -44 -2 -38 5 -34 C 14 -29 22 -23 28 -18 L 46 -6 L 46.5 -3 L 42 -3.5 L 26 -10 C 18 -7 10 -6 6 -6 C -2 -6 -10 -11 -15 -18 C -19 -23 -22 -28 -25 -31 Z') },
+    body: P('M -34 -36 L -27 -38.5 C -26 -43 -22 -47 -17 -49 L -11 -52.5 C -10.5 -47 -6 -42 0 -38 C 8 -34 16 -28 22 -22 L 48 -7 L 48.5 -4 L 44 -4.2 L 25 -12 C 18 -8 10 -6.5 5 -6.5 C -3 -6.5 -10 -11 -15 -18 C -19 -24 -22 -30 -25 -33.5 Z') },
   sunbird: { name: 'צופית', size: .85, stance: .18, every: [6, 12], pivot: [-6, -30], wingScale: .85, legs: [[0, -6, -1], [5, -6, 5]],
-    body: P('M -40 -18 C -36 -24 -30 -29 -22 -31 C -20 -35 -14 -37 -9 -36 C -3 -35 3 -30 9 -27 C 15 -24 20 -20 24 -16 L 34 -10 L 34 -7 L 30 -7.5 L 22 -9 C 16 -7 9 -6 5 -6 C -1 -6 -7 -10 -11 -15 C -14 -19 -17 -24 -21 -27 C -29 -26 -35 -22 -40 -18 Z') },
-  hoopoe: { name: 'דוכיפת', size: 1.1, stance: .06, every: [4, 8], pivot: [-8, -33], wingScale: 1.35, legs: [[-3, -7, -4], [4, -7, 4]], crest: [-23, -42],
+    body: P('M -44 -16 C -40 -22 -33 -28.5 -24 -31 C -22 -35.5 -17 -38 -11 -37.5 C -5 -37 0 -33 6 -29.5 C 13 -25.5 18 -21 23 -17 L 35 -11 L 35.5 -8.5 L 31 -8.5 L 21 -10 C 15 -7.5 8 -6 4 -6 C -2 -6 -8 -10 -12 -15 C -15 -19 -18 -24 -22 -27.5 C -30 -26 -37 -22 -44 -16 Z') },
+  hoopoe: { name: 'דוכיפת', wing: WING_ROUND, size: 1.1, stance: .06, every: [4, 8], pivot: [-8, -33], wingScale: 1.35, legs: [[-3, -7, -4], [4, -7, 4]], crest: [-23, -42],
     body: P('M -60 -17 C -52 -24 -44 -30 -36 -33 C -34 -39 -28 -43 -22 -43 C -16 -43 -10 -38 -4 -34 C 6 -30 16 -26 24 -22 L 52 -4 L 50 1 L 44 0 L 22 -12 C 14 -8 6 -7 0 -7 C -10 -8 -18 -14 -24 -21 C -28 -25 -31 -28 -34 -29 C -42 -27 -52 -22 -60 -17 Z') },
   kingfisher: { name: 'שלדג', size: 1.1, stance: .28, every: [8, 14], pivot: [-4, -36], wingScale: .95, legs: [[0, -6, -1], [5, -6, 5]],
-    body: P('M -52 -33 L -26 -38 C -24 -46 -14 -50 -6 -47 C 0 -45 4 -38 6 -33 C 12 -28 16 -22 20 -16 L 32 -2 L 29 1 L 16 -8 C 10 -6 4 -6 0 -6 C -8 -7 -14 -14 -18 -22 C -20 -27 -22 -30 -25 -31 Z') },
+    body: P('M -56 -36 L -27 -40.5 C -25 -48 -17 -52 -9 -50 C -2 -48 3 -42 5 -36 C 10 -31 15 -25 18 -19 L 30 -6 L 27 -3 L 15 -10 C 10 -7 4 -6.5 0 -6.5 C -9 -7.5 -15 -15 -19 -23 C -21 -28 -23 -31 -26 -33 Z') },
 };
 let G = ctx;   // על איזה קנבס מציירים כרגע
 // רגליים דקות עם אצבעות שאוחזות בחוט
-function drawLegs(legs) {
+function drawLegs(legs, b) {
   G.strokeStyle = '#000'; G.lineWidth = 1.3; G.lineCap = 'round'; G.beginPath();
-  for (const [x1, y1, x2] of legs) { G.moveTo(x1, y1); G.lineTo(x2, 0); G.moveTo(x2 - 4, .8); G.lineTo(x2 + 3, .4); }
+  legs.forEach(([x1, y1, x2], i) => {
+    const off = b && b.feet ? b.feet[i] * W / (U * SPECIES[b.sp].size * b.face) : 0;   // מחלקי קיר ליחידות של הציפור
+    const up = b && b.lift === i && Math.abs(off) > .3 ? -2.2 : 0;                        // הרגל שזזה מתרוממת מעט מהחוט
+    G.moveTo(x1, y1); G.lineTo(x2 + off, up); G.moveTo(x2 + off - 4, .8 + up); G.lineTo(x2 + off + 3, .4 + up);
+  });
   G.stroke();
 }
 // כרבולת הדוכיפת: open בין 0 (מקופלת לאחור) ל-1 (פתוחה כמניפה). הנוצות מתרחבות לקראת הקצה.
@@ -140,24 +157,75 @@ function crest(B, open) {
     G.beginPath(); pts.forEach(([x, y], j) => j ? G.lineTo(x, y) : G.moveTo(x, y)); G.closePath(); G.fill();
   });
 }
+// הכנף מתקפלת כשהיא עולה ונפרשת כשהיא יורדת
+const wingLen = b => b.state === 'fleeing' && b.age < .25 ? 1 : .7 + .3 * clamp01((b.flap + 1.25) / 2.1);   // בהמראה הכנף פרושה לגמרי
 // k: הגדלה של הצל. ציפור שקרובה למקרן מטילה צל גדול.
 function drawBird(g, b, x, y, k) {
   const sp = SPECIES[b.sp], perched = b.state === 'perched' || (b.state === 'fleeing' && b.delay > 0); G = g;
   G.save();
-  G.translate(x, y); G.scale(U * sp.size * b.face * k, U * sp.size * k);
-  if (perched) { drawLegs(sp.legs); G.rotate(sp.stance - .07 * b.sing); } else G.rotate(b.tilt);   // כשהיא שרה הראש מתרומם קצת
-  G.fillStyle = '#000'; G.fill(sp.body);
+  G.translate(x, y);
+  if (perched) G.rotate(b.slope || 0);   // הגוף נוטה עם השיפוע של החוט
+  G.scale(U * sp.size * b.face * k, U * sp.size * k);
+  const legsOut = perched || (b.state === 'arriving' && b.p > .82) || (b.state === 'fleeing' && b.launched && b.age < .22);   // הרגליים נפתחות רק לקראת הנחיתה
+  if (legsOut) drawLegs(sp.legs, perched ? b : null);
+  if (perched) {
+    const t = clockNow(), flick = Math.sin(Math.PI * clamp01((b.flickT || 0) / .3));
+    const sway = b.stepTo != null ? (b.lift ? 1 : -1) * .035 : 0;
+    G.rotate(sp.stance - .07 * b.sing - .07 * flick + sway);   // שירה מרימה את הראש, תנועת זנב מטה אותו רגע
+    G.scale(1, 1 + .018 * Math.sin(t * 2.6 + b.ph));     // נשימה
+  } else G.rotate(b.tilt);
+  G.fillStyle = '#000';
+  if (!perched) { G.save(); G.translate(sp.pivot[0] + 3, sp.pivot[1] + 1); G.rotate(b.flap * .8 - .25); G.scale(sp.wingScale * .85 * wingLen(b), -sp.wingScale * .7); G.fill(sp.wing || WING); G.restore(); }
+  G.fill(sp.body);
   if (sp.crest) crest(sp.crest, b.crest);
-  if (!perched) { G.save(); G.translate(sp.pivot[0], sp.pivot[1]); G.rotate(b.flap); G.scale(sp.wingScale, sp.wingScale); G.fill(WING); G.restore(); }
+  if (!perched) { G.save(); G.translate(sp.pivot[0], sp.pivot[1]); G.rotate(b.flap); G.scale(sp.wingScale * wingLen(b), sp.wingScale); G.fill(sp.wing || WING); G.restore(); }
   G.restore();
+}
+
+// ================= דשדוש =================
+// ציפור על חוט לא קופצת למקום אחר. היא מדשדשת: רגל אחת מתרוממת וזזה, השנייה נשארת על החוט,
+// והגוף עובר את המשקל ביניהן. לפעמים היא מתקרבת לשכנה עד שהן עומדות צמוד.
+const GAP = .045;   // הכי קרוב ששתי ציפורים עומדות זו לזו (חלק מרוחב הקיר)
+function neighbours(b) {
+  let left = 0.03, right = .97;
+  for (const o of birds) if (o !== b && o.wire === b.wire && (o.state === 'perched' || o.state === 'arriving')) {
+    if (o.slot < b.slot) left = Math.max(left, o.slot + GAP); else right = Math.min(right, o.slot - GAP);
+  }
+  return [left, right];
+}
+function shuffle(b, dt) {
+  b.home ??= b.slot; b.feet ??= [0, 0];   // מיקום כל רגל ביחס לגוף, בחלקים מרוחב הקיר
+  if (b.stepTo == null && (b.nextStep = (b.nextStep ?? 6 + Math.random() * 10) - dt) <= 0) {
+    const [l, r] = neighbours(b);
+    // חצי מהפעמים: להתקרב לשכנה הקרובה. אחרת: כמה צעדים לכאן או לשם, לא רחוק מהבית
+    const toward = Math.random() < .5 ? (b.slot - l < r - b.slot ? l : r) : b.slot + (Math.random() < .5 ? -1 : 1) * (.01 + Math.random() * .015);
+    b.stepTo = Math.max(l, Math.min(r, Math.max(b.home - .04, Math.min(b.home + .04, toward))));
+    if (Math.abs(b.stepTo - b.slot) < .003) b.stepTo = null;
+    b.active = 0; b.nextStep = 7 + Math.random() * 12;
+  }
+  const stepLen = .007 * SPECIES[b.sp].size;
+  if (b.stepTo != null) {
+    const d = b.stepTo - b.slot, dir = Math.sign(d), v = stepLen / .4;
+    b.slot += dir * Math.min(Math.abs(d), v * dt);
+    b.feet[0] -= dir * v * dt; b.feet[1] -= dir * v * dt;      // הרגליים נשארות במקום כשהגוף זז
+    const a = b.active, goal = dir * stepLen * .5;
+    b.feet[a] += Math.sign(goal - b.feet[a]) * Math.min(Math.abs(goal - b.feet[a]), 2.4 * v * dt);   // הרגל הפעילה עוברת קדימה
+    if (Math.abs(goal - b.feet[a]) < stepLen * .05) b.active = 1 - a;
+    b.lift = a;
+    if (Math.abs(d) < .0004) { b.stepTo = null; b.slot = Math.round(b.slot * 1e4) / 1e4; }
+  } else {   // בסוף: שתי הרגליים חוזרות מתחת לגוף, אחת אחרי השנייה
+    for (const i of [0, 1]) b.feet[i] -= Math.sign(b.feet[i]) * Math.min(Math.abs(b.feet[i]), stepLen / .4 * dt);
+    b.lift = Math.abs(b.feet[0]) > Math.abs(b.feet[1]) ? 0 : 1;
+    if (!b.feet[0] && !b.feet[1]) b.lift = -1;
+  }
 }
 
 // ================= הלהקה =================
 // מין, אחרי כמה שניות של שקט רצוף הוא מגיע, על איזה חוט, ובאיזה מקום לאורכו.
 // הנפוצות מגיעות קודם, הביישניות אחרונות. המקומות לא אחידים: זוגות, ציפור לבד, קבוצה.
 const ROSTER = [
-  ['sparrow', 4, 1, .47], ['sparrow', 8, 1, .555], ['sparrow', 12, 0, .43], ['bulbul', 18, 0, .58], ['bulbul', 26, 0, .67], ['sparrow', 34, 1, .33],
-  ['sunbird', 42, 0, .25], ['sunbird', 52, 1, .88], ['bulbul', 62, 1, .64], ['hoopoe', 80, 1, .76], ['sunbird', 95, 0, .14], ['kingfisher', 120, 0, .88],
+  ['sparrow', 4, 1, .47], ['sparrow', 8, 1, .52], ['sparrow', 12, 0, .43], ['bulbul', 18, 0, .58], ['bulbul', 26, 0, .635], ['sparrow', 34, 1, .57],
+  ['sunbird', 42, 0, .25], ['sunbird', 52, 1, .86], ['bulbul', 62, 1, .30], ['hoopoe', 80, 1, .72], ['sunbird', 95, 0, .295], ['kingfisher', 120, 0, .86],
 ];
 const birds = ROSTER.map(([sp, arrive, wire, slot]) => ({ sp, arrive, wire, slot, state: 'gone', x: -999, y: -999, z: 0, face: 1, tilt: 0, flap: 0,
   sing: 0, crest: 0, crestPulse: 0, songEnd: 0, nextSing: 0, nextTurn: 0, delay: 0, ph: Math.random() * 9 }));
@@ -167,7 +235,7 @@ const birds = ROSTER.map(([sp, arrive, wire, slot]) => ({ sp, arrive, wire, slot
 function startArrive(b) {
   const tx = b.slot * W, side = Math.random() < .5 ? -1 : 1;
   b.fx = tx + side * W * (.1 + Math.random() * .15); b.fy = wireY(b.wire, tx) - H * (.1 + Math.random() * .1);
-  b.p = 0; b.dur = 1.6 + Math.random() * .7; b.face = b.fx > tx ? 1 : -1; b.state = 'arriving';
+  b.p = 0; b.dur = .9 + Math.random() * .4; b.face = b.fx > tx ? 1 : -1; b.state = 'arriving';
 }
 function startFlee(b, delay) {
   b.onWire = b.state === 'perched'; b.state = 'fleeing'; b.delay = b.onWire ? delay : 0; b.launched = false;
@@ -179,15 +247,22 @@ function updateBird(b, dt, now) {
     const tx = b.slot * W, ty = wireY(b.wire, tx) - 1;
     b.x = b.fx + (tx - b.fx) * e; b.y = b.fy + (ty - b.fy) * e - Math.sin(Math.PI * e) * H * .03;
     b.z = .85 * (1 - e);
-    b.flap = p < .8 ? Math.sin(now * 24 + b.ph) * .9 - .2 : -1.1 + (p - .8) * 3;
-    b.tilt = p < .8 ? -.12 : 0;
+    // נפנוף מהיר, רגע של גלישה, ובסוף הכנפיים נפתחות למעלה כדי לבלום
+    const fr = 26 / sp.size;
+    if (p < .45) { b.flap = Math.sin(now * fr + b.ph) * .95 - .2; b.tilt = -.18; }
+    else if (p < .78) { b.flap = -.35 + Math.sin(now * 9 + b.ph) * .08; b.tilt = -.05; }
+    else { b.flap = -1.25 + (p - .78) * 2.5; b.tilt = .22 * (1 - p) / .22; }
     if (p >= 1) {
-      b.state = 'perched'; b.flap = 0; b.tilt = 0; b.z = 0; kickWire(b.wire, 22 * U * sp.size);
+      b.state = 'perched'; b.flap = 0; b.tilt = 0; b.z = 0; b.feet = [0, 0]; b.stepTo = null; b.lift = -1; kickWire(b.wire, 22 * U * sp.size);
       if (Math.random() < .4) b.face *= -1;   // לא כולן מסתכלות לאותו כיוון
       b.nextSing = 1 + Math.random() * 2.5; b.crestPulse = 1.2; b.nextTurn = 5 + Math.random() * 10;
     }
   } else if (b.state === 'perched') {
+    shuffle(b, dt);
     b.x = b.slot * W; b.y = wireY(b.wire, b.x) - 1;
+    b.slope = Math.atan2(wireY(b.wire, b.x + 6) - wireY(b.wire, b.x - 6), 12);
+    if ((b.nextFlick = (b.nextFlick ?? 2 + Math.random() * 6) - dt) <= 0) { b.flickT = .3; b.nextFlick = 3 + Math.random() * 7; }
+    b.flickT = Math.max(0, (b.flickT || 0) - dt);
     if ((b.nextTurn -= dt) <= 0) { b.face *= -1; b.nextTurn = 6 + Math.random() * 12; }
     const singing = now < b.songEnd;
     b.sing += ((singing ? .6 + .4 * Math.abs(Math.sin(now * 18 + b.ph)) : 0) - b.sing) * Math.min(1, dt * 12);
@@ -200,12 +275,20 @@ function updateBird(b, dt, now) {
     if (b.delay > 0) { b.delay -= dt; b.x = b.slot * W; b.y = wireY(b.wire, b.x) - 1; return; }
     if (!b.launched) {
       b.launched = true; flutter(b.x); hush(b); b.sing = 0; b.z = Math.max(b.z, 0);
-      if (b.onWire) kickWire(b.wire, -16 * U * sp.size);
+      if (b.onWire) kickWire(b.wire, -26 * U * sp.size);
       const dir = Math.random() < .5 ? -1 : 1;
-      b.vx = dir * (60 + Math.random() * 110) * U; b.vy = -(50 + Math.random() * 90) * U; b.face = b.vx < 0 ? 1 : -1;
+      b.vx = dir * (90 + Math.random() * 120) * U; b.vy = -(30 + Math.random() * 50) * U; b.face = b.vx < 0 ? 1 : -1;
+      b.age = 0;
     }
-    b.x += b.vx * dt; b.y += b.vy * dt; b.z += dt * (.5 + 1.3 * b.z);
-    b.flap = Math.sin(now * 30 + b.ph) * 1.0 - .25; b.tilt = -.25;
+    b.age += dt;
+    const ramp = Math.min(1, .35 + b.age * 2.2);           // מתחילה לאט, מאיצה
+    b.vy -= 160 * U * dt;                                  // המסלול מתעקל למעלה
+    const fr = 30 / sp.size, glide = b.age > .5 && Math.sin(now * 2.3 + b.ph) > .55;
+    b.x += b.vx * ramp * dt; b.y += b.vy * ramp * dt + (glide ? 0 : Math.sin(now * fr + b.ph) * .5 * U);
+    b.z += dt * (.8 + 1.8 * b.z);
+    const climb = Math.min(.6, -Math.atan2(b.vy, Math.abs(b.vx)) * .7);   // ציפור שמטפסת – הראש למעלה
+    if (b.age < .25) { const q = b.age / .25; b.flap = -2 + q * 2.05; b.tilt = .55 * (1 - q) + climb * q; }   // הכנפיים מורמות גבוה ויורדות במכה הראשונה
+    else { b.flap = glide ? -.3 : Math.sin(now * fr + b.ph) * 1.0 - .2; b.tilt = climb; }
     if (b.z > .93) b.state = 'gone';
   }
   const crestTarget = (b.state === 'perched' && (b.sing > .1 || b.crestPulse > 0)) ? 1 : 0;
@@ -358,7 +441,7 @@ function stepReplay(dt) {
 let silence = 0, medCool = 0, medFor = 0, loudFor = 0;
 // הצד הנסתר: המערכת סוכמת כמה זמן החדר שתק, מתוך כל הזמן שעבר מאז ההתחלה.
 // התוצאה נחשפת על הקיר רק כשהשלדג נוחת, או בלחיצה על R.
-const reveal = { quiet: 0, total: 0, shown: false, a: 0 };
+const reveal = { quiet: 0, total: 0 };   // נשמר רק לתיבת המידע (D)
 const sim = { small: false, med: false, loud: false };   // רעש מדומה מהמקלדת, לבדיקה בלי מיקרופון
 function excessDb() {
   let e = (mic.ok && mic.floor != null) ? mic.lvl - mic.floor : replay.data ? replay.value : 0;
@@ -376,7 +459,6 @@ function updateSilence(dt, now) {
   if (loudFor > SUSTAIN) silence = 0;
   else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } }
   else if (e < T_SMALL + o) silence += dt;
-  if (silence >= ROSTER[ROSTER.length - 1][1] * PACE) reveal.shown = true;   // השלדג נוחת
   // אחרת: רעש קטן או קצר. השקט נעצר, אבל אף אחת לא עפה.
   for (const b of birds) {
     const want = silence >= b.arrive * PACE;
@@ -407,9 +489,9 @@ function draw(dt, now) {
 
   // צללים: החוטים והציפורים שעליהם, ציפורים באוויר, ציפורים קרובות למקרן
   [wallX, farX, nearX].forEach(clearMask);
-  wallX.strokeStyle = '#000'; wallX.lineWidth = Math.max(1.2, 1.4 * U);
+  wallX.strokeStyle = '#000'; wallX.lineCap = 'round';
   for (let i = 0; i < WIRES.length; i++) {
-    wallX.beginPath();
+    wallX.lineWidth = Math.max(.9, (i ? 1.05 : .85) * U); wallX.beginPath();
     for (let x = -10; x <= W + 10; x += 8) x === -10 ? wallX.moveTo(x, wireY(i, x)) : wallX.lineTo(x, wireY(i, x));
     wallX.stroke();
   }
@@ -425,20 +507,11 @@ function draw(dt, now) {
   const shC = rgb(mix(LIGHT.shadowCold, LIGHT.shadowWarm, w));
   for (const x of [wallX, ...used]) tintMask(x, shC);
   const shA = .38 + .42 * w, blur = .8 + 3 * (1 - w);
+  ctx.globalAlpha = shA * .28; ctx.filter = `blur(${blur + 2.5}px)`; ctx.drawImage(wallC, 3 * U, 4 * U, W, H);   // צל-למחצה: מקור אור גדול נותן צל כפול ורך
   ctx.globalAlpha = shA; ctx.filter = `blur(${blur}px)`; ctx.drawImage(wallC, 0, 0, W, H);
   if (used.has(farX)) { ctx.globalAlpha = shA * .85; ctx.filter = `blur(${blur + 4}px)`; ctx.drawImage(farC, 0, 0, W, H); }
   if (used.has(nearX)) { ctx.globalAlpha = shA * .7; ctx.filter = `blur(${blur + 11}px)`; ctx.drawImage(nearC, 0, 0, W, H); }
   ctx.filter = 'none';
-  reveal.a += ((reveal.shown ? 1 : 0) - reveal.a) * Math.min(1, dt * .4);   // נחשפת לאט, תוך כמה שניות
-  if (reveal.a > .01) {
-    const q = Math.floor(reveal.quiet), t = Math.floor(reveal.total), mmss = x => `${x / 60 | 0}:${String(x % 60).padStart(2, '0')}`;
-    const line = t < 60 ? `החדר שתק ${q} מתוך ${t} שניות.` : `החדר שתק ${mmss(q)} מתוך ${mmss(t)} דקות.`;
-    ctx.save(); ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = `300 ${Math.round(28 * U)}px system-ui, sans-serif`;
-    ctx.fillStyle = shC; ctx.globalAlpha = shA * reveal.a; ctx.filter = `blur(${(blur * .4).toFixed(2)}px)`;
-    ctx.fillText(line, W * .5, H * .68);
-    ctx.restore();
-  }
   grainPat ||= ctx.createPattern(grain, 'repeat');
   ctx.save(); ctx.globalAlpha = .045; ctx.globalCompositeOperation = 'overlay';
   ctx.translate(Math.random() * 256 | 0, Math.random() * 256 | 0); ctx.fillStyle = grainPat; ctx.fillRect(-256, -256, W + 512, H + 512);
@@ -453,7 +526,7 @@ function updateDebug() {
     `thresholds +${T_SMALL + OFFSET} / +${T_MED + OFFSET} / +${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
       (clockNow() < audio.voicesUntil ? `   [birds sounding: +${VOICE_GATE}]` : ''),
     `silence ${silence.toFixed(1)} s   quiet ${reveal.quiet.toFixed(0)}/${reveal.total.toFixed(0)} s   birds: ${present}`,
-    `keys: D debug · R reveal · S save backup · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
+    `keys: D debug · S save backup · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
   ].join('\n');
 }
 
@@ -463,7 +536,7 @@ function frame() {
   const now = clockNow(), dt = Math.min(.05, now - last); last = now;
   measure(dt, now); recordExcess(dt); if (started) stepReplay(dt); updateSilence(dt, now);
   birds.forEach(b => updateBird(b, dt, now));
-  updateWires(dt); draw(dt, now); updateDebug();
+  updateLoads(dt); updateWires(dt); draw(dt, now); updateDebug();
   requestAnimationFrame(frame);
 }
 
@@ -479,7 +552,6 @@ addEventListener('keydown', e => {
   if (k === 'd') { const d = document.getElementById('debug'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
   if (k === 'f') document.documentElement.requestFullscreen?.();
   if (k === 'c') calibrate();
-  if (k === 'r') reveal.shown = !reveal.shown;
   if (k === 's') saveBackup();
   if (k === '[') OFFSET -= 2; if (k === ']') OFFSET += 2;
   if (k === 'n') sim.small = true; if (k === 'm') sim.med = true; if (e.code === 'Space') { sim.loud = true; e.preventDefault(); }
