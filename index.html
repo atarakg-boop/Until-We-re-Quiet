@@ -9,7 +9,7 @@
   canvas { display: block; }
   #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #24201c;
            color: #d8cbb4; font-size: clamp(18px, 2vw, 30px); font-weight: 300; cursor: pointer; }
-  #debug { position: fixed; left: 16px; bottom: 16px; padding: 8px 10px; border-radius: 6px; background: rgba(239,230,214,.9);
+  #debug { unicode-bidi: plaintext; position: fixed; left: 16px; bottom: 16px; padding: 8px 10px; border-radius: 6px; background: rgba(239,230,214,.9);
            color: #3a3836; font: 12px/1.5 monospace; direction: ltr; white-space: pre; display: none; }
   body.run { cursor: none; }
 </style>
@@ -24,17 +24,23 @@
 const params = new URLSearchParams(location.search);
 const PACE = +(params.get('pace') || 1);     // 0.5 = הציפורים מגיעות פי 2 מהר יותר. שימושי להגשה.
 let OFFSET = +(params.get('offset') || 0);   // הזזה של כל הספים בדציבלים, אם החדר רועש מדי או שקט מדי
+// כיול קול (מקש V): מישהו מדבר בקול רגיל מהמקום הכי רחוק בחדר, 4 שניות. העבודה מודדת כמה הקול הזה חזק
+// מעל השקט, ומכוונת את הספים כך שדיבור כזה יבריח את הביישניות. הכיול נשמר במחשב הזה עד הכיול הבא.
+try { if (!params.has('offset') && localStorage.getItem('until-we-are-quiet:offset') != null) OFFSET = +localStorage.getItem('until-we-are-quiet:offset'); } catch (e) {}
+const voiceCal = { until: 0, vals: [], last: null };
+let TS = 1;   // הכפלה של כל הספים. הכיול הקולי קובע אותה
+try { const v = localStorage.getItem('until-we-are-quiet:scale'); if (v) TS = +v; } catch (e) {}
 // כמה דציבלים מעל רעש הרקע של החדר נחשבים:
-const T_SMALL = 8;    // רעש קטן: השקט נעצר, שום דבר לא צומח
-const T_MED = 15;     // רעש בינוני: השקט נחתך בחצי, הנדירות עפות
-const T_LOUD = 22;    // רעש חזק: השקט מתאפס, כולן עפות
+const T_SMALL = 6;    // רעש קטן: השקט נעצר, שום דבר לא צומח
+const T_MED = 10;     // רעש בינוני: השקט נחתך בחצי, הנדירות עפות
+const T_LOUD = 16;    // רעש חזק: השקט מתאפס, כולן עפות
 const SUSTAIN = 0.35; // כמה שניות רעש בינוני או חזק צריך להימשך כדי להבריח. נקישה או שיעול קצר רק עוצרים את הצמיחה.
 // הדוכיפת ורחש הכנפיים נמוכים, בתחום של קולות אנושיים. בזמן שהם נשמעים הספים עולים, כדי שהמיקרופון לא "ישמע" אותם כרעש.
 const VOICE_GATE = 14;
 const LOW_SOUNDS = ['hoopoe'];
 const CAL_SECONDS = 3;
 // כמה דציבלים רעש הרקע יכול לעלות מעל הכיול הראשון. מספיק למזגן או למקרן, לא מספיק לכיתה שמדברת.
-const FLOOR_RISE = 6;
+const FLOOR_RISE = 3;
 // ================= אור וצל =================
 // השראה: וילהלם האמרשוי. קיר חשוף, אור צד רך שנכנס משמאל, פלטה מאופקת.
 // ברעש הקיר קריר ואפרפר, כמו אור לפני זריחה, והצללים חלשים ורכים.
@@ -165,7 +171,7 @@ function drawBird(g, b, x, y, k) {
   G.save();
   G.translate(x, y);
   if (perched) G.rotate(b.slope || 0);   // הגוף נוטה עם השיפוע של החוט
-  G.scale(U * sp.size * b.face * k, U * sp.size * k);
+  G.scale(U * sp.size * (perched ? (b.faceVis ?? b.face) : b.face) * k, U * sp.size * k);
   const legsOut = perched || (b.state === 'arriving' && b.p > .82) || (b.state === 'fleeing' && b.launched && b.age < .22);   // הרגליים נפתחות רק לקראת הנחיתה
   if (legsOut) drawLegs(sp.legs, perched ? b : null);
   if (perched) {
@@ -206,6 +212,9 @@ function shuffle(b, dt) {
   const stepLen = .007 * SPECIES[b.sp].size;
   if (b.stepTo != null) {
     const d = b.stepTo - b.slot, dir = Math.sign(d), v = stepLen / .4;
+    const want = dir < 0 ? 1 : -1;   // הצללית פונה שמאלה כש-face = 1
+    if (b.face !== want) b.face = want;
+    if (Math.abs((b.faceVis ?? b.face) - b.face) > .05) return;   // מחכה לסיום הסיבוב
     b.slot += dir * Math.min(Math.abs(d), v * dt);
     b.feet[0] -= dir * v * dt; b.feet[1] -= dir * v * dt;      // הרגליים נשארות במקום כשהגוף זז
     const a = b.active, goal = dir * stepLen * .5;
@@ -254,7 +263,8 @@ function updateBird(b, dt, now) {
     else { b.flap = -1.25 + (p - .78) * 2.5; b.tilt = .22 * (1 - p) / .22; }
     if (p >= 1) {
       b.state = 'perched'; b.flap = 0; b.tilt = 0; b.z = 0; b.feet = [0, 0]; b.stepTo = null; b.lift = -1; kickWire(b.wire, 22 * U * sp.size);
-      if (Math.random() < .4) b.face *= -1;   // לא כולן מסתכלות לאותו כיוון
+      b.faceVis = b.face;
+      if (Math.random() < .4) b.face *= -1;   // לא כולן מסתכלות לאותו כיוון: חלק מסתובבות מיד אחרי הנחיתה
       b.nextSing = 1 + Math.random() * 2.5; b.crestPulse = 1.2; b.nextTurn = 5 + Math.random() * 10;
     }
   } else if (b.state === 'perched') {
@@ -263,7 +273,9 @@ function updateBird(b, dt, now) {
     b.slope = Math.atan2(wireY(b.wire, b.x + 6) - wireY(b.wire, b.x - 6), 12);
     if ((b.nextFlick = (b.nextFlick ?? 2 + Math.random() * 6) - dt) <= 0) { b.flickT = .3; b.nextFlick = 3 + Math.random() * 7; }
     b.flickT = Math.max(0, (b.flickT || 0) - dt);
-    if ((b.nextTurn -= dt) <= 0) { b.face *= -1; b.nextTurn = 6 + Math.random() * 12; }
+    if ((b.nextTurn -= dt) <= 0 && b.stepTo == null) { b.face *= -1; b.nextTurn = 6 + Math.random() * 12; }
+    b.faceVis ??= b.face;   // מסתובבת על הרגליים בתוך כחמישית שנייה
+    b.faceVis += Math.sign(b.face - b.faceVis) * Math.min(Math.abs(b.face - b.faceVis), dt * 11);
     const singing = now < b.songEnd;
     b.sing += ((singing ? .6 + .4 * Math.abs(Math.sin(now * 18 + b.ph)) : 0) - b.sing) * Math.min(1, dt * 12);
     if (!singing && (b.nextSing -= dt) <= 0) {
@@ -445,20 +457,33 @@ const reveal = { quiet: 0, total: 0 };   // נשמר רק לתיבת המידע 
 const sim = { small: false, med: false, loud: false };   // רעש מדומה מהמקלדת, לבדיקה בלי מיקרופון
 function excessDb() {
   let e = (mic.ok && mic.floor != null) ? mic.lvl - mic.floor : replay.data ? replay.value : 0;
-  if (sim.small) e = Math.max(e, T_SMALL + 2); if (sim.med) e = Math.max(e, T_MED + 4); if (sim.loud) e = Math.max(e, T_LOUD + 10);
+  if (sim.small) e = Math.max(e, T_SMALL * TS + 2); if (sim.med) e = Math.max(e, T_MED * TS + 4); if (sim.loud) e = Math.max(e, T_LOUD * TS + 10);
   return e;
 }
+function voiceCalibrate() { if (mic.ok && mic.floor != null) { voiceCal.vals = []; voiceCal.until = clockNow() + 4; } }
+function stepVoiceCal(now) {
+  if (!voiceCal.until) return;
+  if (now < voiceCal.until) { voiceCal.vals.push(mic.lvl - mic.floor); return; }
+  voiceCal.until = 0;
+  const v = voiceCal.vals.sort((a, b) => a - b), p = v[Math.floor(v.length * .8)] || 0;   // הדיבור עצמו, בלי ההפסקות
+  // דיבור רגיל מרחוק = רעש בינוני, עם מרווח קטן. כל הספים זזים יחד באותו יחס, ולא יורדים מתחת לרף שבו נשימה מבריחה.
+  TS = Math.max(.45, Math.min(2, Math.max(4.5, p * .8) / T_MED)); OFFSET = 0;
+  voiceCal.last = p;
+  try { localStorage.setItem('until-we-are-quiet:scale', TS); localStorage.setItem('until-we-are-quiet:offset', 0); } catch (e) {}
+}
 function updateSilence(dt, now) {
+  stepVoiceCal(now);
+  if (voiceCal.until) return;   // בזמן כיול הקול הציפורים לא מגיבות
   if (!started || (mic.ok && mic.floor == null)) return;   // לפני הלחיצה, או בזמן הכיול: לא סופרים כלום
   const o = OFFSET + (now < audio.voicesUntil ? VOICE_GATE : 0), e = excessDb();
   medCool -= dt;
-  loudFor = e >= T_LOUD + o ? loudFor + dt : 0;
-  medFor = e >= T_MED + o ? medFor + dt : 0;
+  loudFor = e >= T_LOUD * TS + o ? loudFor + dt : 0;
+  medFor = e >= T_MED * TS + o ? medFor + dt : 0;
   reveal.total += dt;
-  if (e < T_SMALL + o) reveal.quiet += dt;
+  if (e < T_SMALL * TS + o) reveal.quiet += dt;
   if (loudFor > SUSTAIN) silence = 0;
   else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } }
-  else if (e < T_SMALL + o) silence += dt;
+  else if (e < T_SMALL * TS + o) silence += dt;
   // אחרת: רעש קטן או קצר. השקט נעצר, אבל אף אחת לא עפה.
   for (const b of birds) {
     const want = silence >= b.arrive * PACE;
@@ -522,11 +547,12 @@ function updateDebug() {
   const present = birds.filter(b => b.state === 'perched').map(b => SPECIES[b.sp].name).join(' ');
   d.textContent = [
     replay.data ? `replaying backup.json   ${(replay.i / replay.rate).toFixed(0)} / ${(replay.data.length / replay.rate).toFixed(0)} s   excess ${excessDb().toFixed(1)}` :
+    !mic.ok && started ? `אין גישה למיקרופון (${mic.error}). הציפורים לא שומעות את החדר.\nבכרום: המנעול שליד הכתובת ← מיקרופון ← לאפשר, ואז לרענן את הדף.` :
     mic.ok ? `mic  level ${mic.lvl.toFixed(1)} dB   floor ${mic.floor == null ? 'calibrating…' : mic.floor.toFixed(1)}   excess ${excessDb().toFixed(1)}` : `no mic (${mic.error || 'not started'}) — N / M / Space = noise`,
-    `thresholds +${T_SMALL + OFFSET} / +${T_MED + OFFSET} / +${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
+    `thresholds +${(T_SMALL * TS + OFFSET).toFixed(1)} / +${(T_MED * TS + OFFSET).toFixed(1)} / +${(T_LOUD * TS + OFFSET).toFixed(1)} dB   offset ${OFFSET}   pace ${PACE}` + (voiceCal.until ? '   [VOICE: speak now]' : voiceCal.last != null ? `   voice +${voiceCal.last.toFixed(1)}` : '') +
       (clockNow() < audio.voicesUntil ? `   [birds sounding: +${VOICE_GATE}]` : ''),
     `silence ${silence.toFixed(1)} s   quiet ${reveal.quiet.toFixed(0)}/${reveal.total.toFixed(0)} s   birds: ${present}`,
-    `keys: D debug · S save backup · C calibrate · [ ] offset · F fullscreen · N/M/Space noise`,
+    `keys: D debug · C calibrate silence · V calibrate voice · S save backup · [ ] offset · F fullscreen · N/M/Space noise`,
   ].join('\n');
 }
 
@@ -552,8 +578,9 @@ addEventListener('keydown', e => {
   if (k === 'd') { const d = document.getElementById('debug'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
   if (k === 'f') document.documentElement.requestFullscreen?.();
   if (k === 'c') calibrate();
+  if (k === 'v') voiceCalibrate();
   if (k === 's') saveBackup();
-  if (k === '[') OFFSET -= 2; if (k === ']') OFFSET += 2;
+  if (k === '[' || k === ']') { OFFSET += k === '[' ? -2 : 2; try { localStorage.setItem('until-we-are-quiet:offset', OFFSET); } catch (e) {} }
   if (k === 'n') sim.small = true; if (k === 'm') sim.med = true; if (e.code === 'Space') { sim.loud = true; e.preventDefault(); }
 });
 addEventListener('keyup', e => {
