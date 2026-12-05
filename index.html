@@ -230,6 +230,15 @@ const ROSTER = [
   ['sparrow', 4, 1, .47], ['sparrow', 8, 1, .52], ['sparrow', 12, 0, .43], ['bulbul', 18, 0, .58], ['bulbul', 26, 0, .635], ['sparrow', 34, 1, .57],
   ['sunbird', 42, 0, .25], ['sunbird', 52, 1, .86], ['bulbul', 62, 1, .30], ['hoopoe', 80, 1, .72], ['sunbird', 95, 0, .295], ['kingfisher', 120, 0, .86],
 ];
+// האם ציפור b, אם תסתכל לכיוון face, תעמוד מקור מול מקור עם שכנה קרובה על אותו חוט. lower: רק מול ציפורים שקודמות לה ברשימה.
+function faceOff(b, face, lower) {
+  const look = face === 1 ? -1 : 1, me = birds.indexOf(b);
+  for (const o of birds) if (o !== b && o.wire === b.wire && o.state === 'perched' && o.stepTo == null && (!lower || birds.indexOf(o) < me)) {
+    const d = (o.slot - b.slot) * look;
+    if (d > 0 && d < .08 && (o.face === 1 ? -1 : 1) === -look) return true;
+  }
+  return false;
+}
 const birds = ROSTER.map(([sp, arrive, wire, slot]) => ({ sp, arrive, wire, slot, state: 'gone', x: -999, y: -999, z: 0, face: 1, tilt: 0, flap: 0,
   sing: 0, crest: 0, crestPulse: 0, songEnd: 0, nextSing: 0, nextTurn: 0, delay: 0, ph: Math.random() * 9 }));
 
@@ -266,17 +275,12 @@ function updateBird(b, dt, now) {
     b.slope = Math.atan2(wireY(b.wire, b.x + 6) - wireY(b.wire, b.x - 6), 12);
     if ((b.nextFlick = (b.nextFlick ?? 2 + Math.random() * 6) - dt) <= 0) { b.flickT = .3; b.nextFlick = 3 + Math.random() * 7; }
     b.flickT = Math.max(0, (b.flickT || 0) - dt);
-    if ((b.nextTurn -= dt) <= 0 && b.stepTo == null) { b.face *= -1; b.nextTurn = 18 + Math.random() * 30; }
+    if ((b.nextTurn -= dt) <= 0 && b.stepTo == null) { if (!faceOff(b, -b.face)) b.face *= -1; b.nextTurn = 18 + Math.random() * 30; }   // לא מסתובבת אל מקור של שכנה
     b.faceVis ??= b.face;
     // ציפורים על חוט שומרות מרחק אישי. שתיים קרובות לא עומדות מקור מול מקור, כי אז הצלליות מתמזגות לגוף אחד.
     // אם זה קורה, אחת מהן מסתובבת, ושתיהן מסתכלות לאותו כיוון.
-    if (b.stepTo == null && Math.abs(b.faceVis - b.face) < .05) {
-      const look = b.face === 1 ? -1 : 1, me = birds.indexOf(b);
-      for (const o of birds) if (o !== b && o.wire === b.wire && o.state === 'perched' && o.stepTo == null && birds.indexOf(o) < me) {
-        const d = (o.slot - b.slot) * look;
-        if (d > 0 && d < .08 && (o.face === 1 ? -1 : 1) === -look) { b.face *= -1; b.nextTurn = 18 + Math.random() * 30; break; }
-      }
-    }
+    // מסתובבת רק אם בצד השני אין שכנה שמסתכלת עליה. ציפור שתקועה בין שתיים שמסתכלות עליה נשארת במקום, ולא מסתובבת שוב ושוב.
+    if (b.stepTo == null && Math.abs(b.faceVis - b.face) < .05 && faceOff(b, b.face, true) && !faceOff(b, -b.face)) { b.face *= -1; b.nextTurn = 18 + Math.random() * 30; }
     b.faceVis += Math.sign(b.face - b.faceVis) * Math.min(Math.abs(b.face - b.faceVis), dt * 16);   // בערך עשירית שנייה
     // ציפור קטנה מסתובבת על חוט בניתור קטן: הרגליים עוזבות את החוט לרגע, והסיבוב קורה באוויר. ככה לא רואים אותה נמעכת
     b.y -= (1 - Math.abs(b.faceVis)) * 6 * U * sp.size;
