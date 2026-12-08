@@ -33,6 +33,20 @@ const SUSTAIN = 0.35; // נקישה או שיעול קצרים מזה רק עו�
 let OFFSET = +(params.get('offset') || 0);
 try { if (!params.has('offset') && localStorage.getItem('until-we-are-quiet:offset') != null) OFFSET = +localStorage.getItem('until-we-are-quiet:offset'); } catch (e) {}
 // הדוכיפת ורחש הכנפיים נמוכים, בתחום של קולות אנושיים. בזמן שהם נשמעים הספים עולים, כדי שהמיקרופון לא "ישמע" אותם כרעש.
+// כיול אוטומטי: ב-4 השניות הראשונות אחרי הלחיצה העבודה מקשיבה לרעש הרקע של החדר (מזגן, מקרן),
+// ומציבה את הסף הראשון 3 דציבלים מעליו. C מכייל מחדש בכל רגע. ?offset=... או [ ] גוברים על זה.
+const AUTO_CAL = !params.has('offset'), CAL_SECS = 4, CAL_MARGIN = 3;
+const cal = { on: false, t: 0, vals: [] };
+function startCal() { if (mic.ok) { cal.on = true; cal.t = 0; cal.vals = []; silence = 0; } }
+function stepCal(dt) {
+  if (!cal.on) return;
+  cal.vals.push(mic.lvl); cal.t += dt;
+  if (cal.t < CAL_SECS) return;
+  const v = cal.vals.slice().sort((a, b) => a - b), floor = v[Math.floor(v.length * .3)];   // אחוזון 30: מתעלם מרעשים קצרים
+  OFFSET = Math.max(-10, Math.round(floor + CAL_MARGIN - T_SMALL));
+  try { localStorage.setItem('until-we-are-quiet:offset', OFFSET); } catch (e) {}
+  cal.on = false; silence = 0;
+}
 const VOICE_GATE = 14;
 // ניסיונות: כשהחדר רועש, מדי פעם דרור מנסה להגיע. הוא מתקרב בהיסוס, ואם עדיין יש רעש, הוא נבהל ובורח חזרה.
 // ככה הקיר לא ריק, ורואים שהרעש הוא מה שמרחיק אותן. ?scouts=0 מבטל.
@@ -465,6 +479,7 @@ function levelDb() {
 }
 function updateSilence(dt, now) {
   if (!started) return;   // לפני הלחיצה לא סופרים כלום
+  if (cal.on) return;     // בזמן הכיול לא סופרים
   const o = OFFSET + (now < audio.voicesUntil ? VOICE_GATE : 0), e = levelDb();
   medCool -= dt;
   loudFor = e >= T_LOUD + o ? loudFor + dt : 0;
@@ -608,11 +623,11 @@ function updateDebug() {
     replay.data ? `replaying backup.json   ${(replay.i / replay.rate).toFixed(0)} / ${(replay.data.length / replay.rate).toFixed(0)} s   level ${levelDb().toFixed(1)} dB` :
     !mic.ok && started ? `אין גישה למיקרופון (${mic.error}). הציפורים לא שומעות את החדר.\nבכרום: המנעול שליד הכתובת ← מיקרופון ← לאפשר, ואז לרענן את הדף.` :
     mic.ok ? `mic  level ${mic.lvl.toFixed(1)} dB` : `no mic (${mic.error || 'not started'}) — N / M / Space = noise`,
-    `thresholds ${T_SMALL + OFFSET} / ${T_MED + OFFSET} / ${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
+    (cal.on ? `CALIBRATING… ${(CAL_SECS - cal.t).toFixed(1)} s\n` : '') + `thresholds ${T_SMALL + OFFSET} / ${T_MED + OFFSET} / ${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
       (clockNow() < audio.voicesUntil ? `   [birds sounding: +${VOICE_GATE}]` : ''),
     `scouts ${SCOUTS ? 'on, next ' + Math.max(0, nextScout).toFixed(0) + ' s' : 'off'}   silence ${silence.toFixed(1)} s   quiet ${reveal.quiet.toFixed(0)}/${reveal.total.toFixed(0)} s   birds: ${present}`,
     `trace ${trace.start ? traceTime() : '--:--'}   ${trace.pts.length} s   ${(trace.forced ?? trace.shown) ? 'shown' : 'hidden'}`,
-    `keys: D debug · R show/hide line · X new line · S save backup · [ ] offset · F fullscreen · N/M/Space noise`,
+    `keys: D debug · C calibrate · R show/hide line · X new line · S save backup · [ ] offset · F fullscreen · N/M/Space noise`,
   ].join('\n');
 }
 
@@ -620,7 +635,7 @@ function updateDebug() {
 let last = clockNow();
 function frame() {
   const now = clockNow(), dt = Math.min(.05, now - last); last = now;
-  measure(dt, now); recordLevel(dt); if (started) stepReplay(dt); updateSilence(dt, now); traceRecord();
+  measure(dt, now); stepCal(dt); recordLevel(dt); if (started) stepReplay(dt); updateSilence(dt, now); traceRecord();
   birds.forEach(b => updateBird(b, dt, now));
   updateLoads(dt); updateWires(dt); draw(dt, now); updateDebug();
   requestAnimationFrame(frame);
@@ -631,13 +646,14 @@ let started = false;
 document.getElementById('start').addEventListener('click', async e => {
   e.currentTarget.remove(); document.body.classList.add('run');
   document.documentElement.requestFullscreen?.().catch(() => {});
-  traceBegin(); await startAudio(); started = true;
+  traceBegin(); await startAudio(); if (AUTO_CAL) startCal(); started = true;
 });
 addEventListener('keydown', e => {
   const k = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();   // לפי המקש הפיזי, כדי שיעבוד גם במקלדת בעברית
   if (k === 'd') { const d = document.getElementById('debug'); d.style.display = d.style.display === 'block' ? 'none' : 'block'; }
   if (k === 'f') document.documentElement.requestFullscreen?.();
   if (k === 's') saveBackup();
+  if (k === 'c') startCal();
   if (k === 'r') trace.forced = !(trace.forced ?? trace.shown);
   if (k === 'x') traceReset();
   if (k === '[' || k === ']') { OFFSET += k === '[' ? -2 : 2; try { localStorage.setItem('until-we-are-quiet:offset', OFFSET); } catch (e) {} }
