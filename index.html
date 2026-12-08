@@ -30,12 +30,14 @@ const T_MED = -59;    // מעל זה, לשליש שנייה: השקט נחתך �
 const T_LOUD = -53;   // מעל זה, לשליש שנייה: השקט מתאפס, כולן עפות
 const SUSTAIN = 0.35; // נקישה או שיעול קצרים מזה רק עוצרים את הצמיחה
 // באולם אחר אפשר להזיז את שלושת הספים יחד במקשים [ ] (2 דציבלים בכל לחיצה). ההזזה נשמרת במחשב הזה.
-let OFFSET = +(params.get('offset') || 0);
-try { if (!params.has('offset') && localStorage.getItem('until-we-are-quiet:offset') != null) OFFSET = +localStorage.getItem('until-we-are-quiet:offset'); } catch (e) {}
+// סף קבוע לכיתה, נמדד ב-8.12.2026: רעש הרקע בכיתה היה בערך ‎-51 dB. ההזזה +15 מציבה את הספים על ‎-48 / ‎-44 / ‎-38.
+// [ ] מזיזים רק עד שסוגרים את הדף. שום דבר לא נשמר בדפדפן.
+const FIXED_OFFSET = 15;
+let OFFSET = params.has('offset') ? +params.get('offset') : FIXED_OFFSET;
 // הדוכיפת ורחש הכנפיים נמוכים, בתחום של קולות אנושיים. בזמן שהם נשמעים הספים עולים, כדי שהמיקרופון לא "ישמע" אותם כרעש.
-// כיול אוטומטי: ב-4 השניות הראשונות אחרי הלחיצה העבודה מקשיבה לרעש הרקע של החדר (מזגן, מקרן),
-// ומציבה את הסף הראשון 3 דציבלים מעליו. C מכייל מחדש בכל רגע. ?offset=... או [ ] גוברים על זה.
-const AUTO_CAL = !params.has('offset'), CAL_SECS = 4, CAL_MARGIN = 3;
+// כיול (כבוי כברירת מחדל, ?autocal=1 מפעיל אותו בכל התחלה): ב-4 השניות הראשונות אחרי הלחיצה העבודה מקשיבה לרעש הרקע של החדר (מזגן, מקרן),
+// ומציבה את הסף הראשון 6 דציבלים מעליו. C מכייל מחדש בכל רגע. ?offset=... או [ ] גוברים על זה.
+const AUTO_CAL = params.has('autocal'), CAL_SECS = 4, CAL_MARGIN = 6;
 const cal = { on: false, t: 0, vals: [] };
 function startCal() { if (mic.ok) { cal.on = true; cal.t = 0; cal.vals = []; silence = 0; } }
 function stepCal(dt) {
@@ -44,7 +46,6 @@ function stepCal(dt) {
   if (cal.t < CAL_SECS) return;
   const v = cal.vals.slice().sort((a, b) => a - b), floor = v[Math.floor(v.length * .3)];   // אחוזון 30: מתעלם מרעשים קצרים
   OFFSET = Math.max(-10, Math.round(floor + CAL_MARGIN - T_SMALL));
-  try { localStorage.setItem('until-we-are-quiet:offset', OFFSET); } catch (e) {}
   cal.on = false; silence = 0;
 }
 const VOICE_GATE = 14;
@@ -656,7 +657,7 @@ addEventListener('keydown', e => {
   if (k === 'c') startCal();
   if (k === 'r') trace.forced = !(trace.forced ?? trace.shown);
   if (k === 'x') traceReset();
-  if (k === '[' || k === ']') { OFFSET += k === '[' ? -2 : 2; try { localStorage.setItem('until-we-are-quiet:offset', OFFSET); } catch (e) {} }
+  if (k === '[' || k === ']') { OFFSET += k === '[' ? -2 : 2; }
   if (k === 'n') sim.small = true; if (k === 'm') sim.med = true; if (e.code === 'Space') { sim.loud = true; e.preventDefault(); }
 });
 addEventListener('keyup', e => {
