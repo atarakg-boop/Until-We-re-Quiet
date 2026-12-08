@@ -34,6 +34,11 @@ let OFFSET = +(params.get('offset') || 0);
 try { if (!params.has('offset') && localStorage.getItem('until-we-are-quiet:offset') != null) OFFSET = +localStorage.getItem('until-we-are-quiet:offset'); } catch (e) {}
 // הדוכיפת ורחש הכנפיים נמוכים, בתחום של קולות אנושיים. בזמן שהם נשמעים הספים עולים, כדי שהמיקרופון לא "ישמע" אותם כרעש.
 const VOICE_GATE = 14;
+// ניסיונות: כשהחדר רועש, מדי פעם דרור מנסה להגיע. הוא מתקרב בהיסוס, ואם עדיין יש רעש, הוא נבהל ובורח חזרה.
+// ככה הקיר לא ריק, ורואים שהרעש הוא מה שמרחיק אותן. ?scouts=0 מבטל.
+const SCOUTS = params.get('scouts') !== '0';
+const SCOUT_EVERY = [5, 10];   // כל כמה שניות מגיע ניסיון, כשהחדר רועש
+let nextScout = 3;
 const LOW_SOUNDS = ['hoopoe'];
 // ================= אור וצל =================
 // השראה: וילהלם האמרשוי. קיר חשוף, אור צד רך שנכנס משמאל, פלטה מאופקת.
@@ -248,9 +253,16 @@ function startArrive(b) {
   const tx = b.slot * W, side = Math.random() < .5 ? -1 : 1;
   b.fx = tx + side * W * (.1 + Math.random() * .15); b.fy = wireY(b.wire, tx) - H * (.1 + Math.random() * .1);
   b.p = 0; b.dur = .9 + Math.random() * .4; b.face = b.fx > tx ? 1 : -1; b.state = 'arriving';
+  b.scout = false;
+}
+function startScout(b) {
+  startArrive(b); b.scout = true; b.dur = 1.8 + Math.random() * .6;   // מתקרבת לאט, בזהירות
+  b.fx = b.slot * W + (b.fx - b.slot * W) * 1.6;                      // מגיעה מרחוק יותר
+  b.abortAt = .7 + Math.random() * .15;                              // איפה במסלול היא מחליטה
 }
 function startFlee(b, delay) {
-  b.onWire = b.state === 'perched'; b.state = 'fleeing'; b.delay = b.onWire ? delay : 0; b.launched = false;
+  b.back = b.state === 'arriving' ? (b.fx > b.x ? 1 : -1) : 0;   // ציפור שנבהלה באמצע הדרך חוזרת מאיפה שבאה
+  b.onWire = b.state === 'perched'; b.state = 'fleeing'; b.delay = b.onWire ? delay : 0; b.launched = false; b.scout = false;
 }
 function updateBird(b, dt, now) {
   const sp = SPECIES[b.sp];
@@ -261,10 +273,12 @@ function updateBird(b, dt, now) {
     b.z = .85 * (1 - e);
     // נפנוף מהיר, רגע של גלישה, ובסוף הכנפיים נפתחות למעלה כדי לבלום
     const fr = 26 / sp.size;
-    if (p < .45) { b.flap = Math.sin(now * fr + b.ph) * .95 - .2; b.tilt = -.18; }
+    if (b.scout && p > b.abortAt - .15 && p < b.abortAt) { b.flap = Math.sin(now * fr * 1.3 + b.ph) * 1.1 - .1; b.tilt = .25; b.p -= dt / b.dur * .7; }   // ריחוף מהסס לפני ההחלטה
+    else if (p < .45) { b.flap = Math.sin(now * fr + b.ph) * .95 - .2; b.tilt = -.18; }
     else if (p < .78) { b.flap = -.35 + Math.sin(now * 9 + b.ph) * .08; b.tilt = -.05; }
     else { b.flap = -1.25 + (p - .78) * 2.5; b.tilt = .22 * (1 - p) / .22; }
     if (p >= 1) {
+      if (b.scout) { silence = Math.max(silence, b.arrive * PACE); b.scout = false; }   // הניסיון הצליח: החדר שתק, והיא נשארת
       b.state = 'perched'; b.flap = 0; b.tilt = 0; b.z = 0; b.feet = [0, 0]; b.stepTo = null; b.lift = -1; kickWire(b.wire, 22 * U * sp.size);
       b.faceVis = b.face;
       b.nextSing = 1 + Math.random() * 2.5; b.crestPulse = 1.2; b.nextTurn = 5 + Math.random() * 10;
@@ -296,7 +310,7 @@ function updateBird(b, dt, now) {
     if (!b.launched) {
       b.launched = true; flutter(b.x); hush(b); b.sing = 0; b.z = Math.max(b.z, 0);
       if (b.onWire) kickWire(b.wire, -26 * U * sp.size);
-      const dir = Math.random() < .5 ? -1 : 1;
+      const dir = b.back || (Math.random() < .5 ? -1 : 1);
       b.vx = dir * (90 + Math.random() * 120) * U; b.vy = -(30 + Math.random() * 50) * U; b.face = b.vx < 0 ? 1 : -1;
       b.age = 0;
     }
@@ -461,10 +475,21 @@ function updateSilence(dt, now) {
   else if (medFor > SUSTAIN) { if (medCool <= 0) { silence *= .5; medCool = 2; } }
   else if (e < T_SMALL + o) silence += dt;
   // אחרת: רעש קטן או קצר. השקט נעצר, אבל אף אחת לא עפה.
+  const noisy = e >= T_SMALL + o;
   for (const b of birds) {
+    if (b.scout && b.state === 'arriving') {   // ניסיון: מחליטה בנקודת ההחלטה. רעש, אפילו קטן, מבריח אותה.
+      if (noisy && b.p >= b.abortAt) startFlee(b, 0);
+      continue;
+    }
     const want = silence >= b.arrive * PACE;
     if (want && b.state === 'gone') startArrive(b);
     else if (!want && (b.state === 'perched' || b.state === 'arriving')) startFlee(b, Math.random() * .15);
+  }
+  // כשאף ציפור לא על החוט והחדר לא נותן לשקט להצטבר, דרור מנסה בכל זאת
+  if (SCOUTS && !birds.some(b => b.state === 'perched' || (b.state === 'arriving' && !b.scout)) && (nextScout -= dt) <= 0) {
+    const free = birds.filter(b => b.state === 'gone' && b.arrive <= 12);
+    if (free.length) startScout(free[Math.floor(Math.random() * free.length)]);
+    nextScout = SCOUT_EVERY[0] + Math.random() * (SCOUT_EVERY[1] - SCOUT_EVERY[0]);
   }
 }
 
@@ -585,7 +610,7 @@ function updateDebug() {
     mic.ok ? `mic  level ${mic.lvl.toFixed(1)} dB` : `no mic (${mic.error || 'not started'}) — N / M / Space = noise`,
     `thresholds ${T_SMALL + OFFSET} / ${T_MED + OFFSET} / ${T_LOUD + OFFSET} dB   offset ${OFFSET}   pace ${PACE}` +
       (clockNow() < audio.voicesUntil ? `   [birds sounding: +${VOICE_GATE}]` : ''),
-    `silence ${silence.toFixed(1)} s   quiet ${reveal.quiet.toFixed(0)}/${reveal.total.toFixed(0)} s   birds: ${present}`,
+    `scouts ${SCOUTS ? 'on, next ' + Math.max(0, nextScout).toFixed(0) + ' s' : 'off'}   silence ${silence.toFixed(1)} s   quiet ${reveal.quiet.toFixed(0)}/${reveal.total.toFixed(0)} s   birds: ${present}`,
     `trace ${trace.start ? traceTime() : '--:--'}   ${trace.pts.length} s   ${(trace.forced ?? trace.shown) ? 'shown' : 'hidden'}`,
     `keys: D debug · R show/hide line · X new line · S save backup · [ ] offset · F fullscreen · N/M/Space noise`,
   ].join('\n');
